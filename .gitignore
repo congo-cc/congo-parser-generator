@@ -5,6 +5,7 @@
 /.settings/*
 __pycache__/*
 /Ant*.out
+.ant-targets-build.xml
 /*.jar
 \#*
 /examples/arithmetic/ex1/*
@@ -51,6 +52,11 @@ __pycache__/*
 /examples/python/rust-pythonparser/*
 /examples/csharp/rust-csharpparser/*
 /examples/sqlexpr/rust-sqlparser/*
+/examples/rust/org/*
+/examples/rust/rust-rustparser/*
+/examples/rust/rust-harness/target/*
+/examples/rust/rust-harness/Cargo.lock
+/examples/rust/tree-dumps/*
 /sandbox/peg/*
 /personal.code-workspace
 /.vscode/*
