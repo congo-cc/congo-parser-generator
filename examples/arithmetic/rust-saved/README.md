@@ -29,7 +29,7 @@ So the normal workflow is just:
 
 ```bash
 cd examples/arithmetic
-ant test-rust              # depends on rust-gen, regenerates + restores + runs cargo test
+ant -Drust.enabled=true test-rust   # depends on rust-gen, regenerates + restores + runs cargo test
 ```
 
 If you ever need to do the restore by hand (e.g. after running

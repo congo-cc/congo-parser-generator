@@ -1,5 +1,41 @@
 <project name="common" xmlns:if="ant:if" xmlns:unless="ant:unless">
   <dirname property="common.basedir" file="${ant.file.common}"/>
+
+  <!--
+    Rust support is opt-in (see README_RUST.md): pass -Drust.enabled=true
+    to turn it on. Every build file with Rust targets imports this file, so
+    this is the one default for all of them. A -D value on the command line
+    overrides it, because Ant properties cannot be changed once they are
+    set; so does a value inherited from a calling build (the root build
+    passes its properties to the examples it runs).
+
+    The Rust targets test it with if="${rust.enabled}". Ant reads true, yes
+    and on (in any case) as true, and false, no and off as false; any other
+    value is taken as the name of a property, true only if that property is
+    set. A bare if="rust.enabled" would instead be true whenever the
+    property is set at all, and this default always sets it.
+
+    Every Rust target that runs rustc or cargo depends on rust-guard
+    (below), and so does the root build's test target. With rust.enabled
+    on, the build fails there when rustc or cargo cannot be run, with a
+    message that says why and how to fix it: skipping the Rust targets
+    instead would let a build that was asked to test Rust succeed without
+    testing it. With rust.enabled off, rust-guard only warns, since the
+    Rust targets are skipped anyway. The root build's test-rust-codegen is
+    the one Rust target that does not test rust.enabled: it runs whenever
+    rustc and cargo can be run.
+  -->
+  <property name="rust.enabled" value="false"/>
+
+  <!--
+    Sets rust.available when both of the tools that the Rust targets use
+    can be run: rustc, and cargo, which builds and tests the generated
+    crates. Each one is asked for its version, which must end with exit
+    status 0. The exit status and the output (standard output and standard
+    error together) are kept in rustc.version.result and
+    rustc.version.output, and in cargo.version.result and
+    cargo.version.output, for the message of rust-required.
+  -->
   <target name="rust-check">
     <echo message="Checking if Rust is available..."/>
     <exec executable="rustc"
@@ -9,8 +45,15 @@
       failifexecutionfails="false">
      <arg value="--version"/>
     </exec>
+    <exec executable="cargo"
+      outputproperty="cargo.version.output"
+      resultproperty="cargo.version.result"
+      failonerror="false"
+      failifexecutionfails="false">
+     <arg value="--version"/>
+    </exec>
     <!-- TODO: Decide on some minimal version number and enforce that.
-               For now, only checks if there is a rustc in the PATH.
+               For now, only checks that rustc and cargo can be run.
      -->
     <!--loadresource property="rustc.version.number">
        <propertyresource name="rustc.version.output"/>
@@ -20,15 +63,71 @@
          </tokenfilter>
        </filterchain>
     </loadresource-->
+    <!--
+      equals, not matches: matches searches for a regular expression, so
+      pattern="0" would also accept any exit status containing a 0, such as
+      101 (a panic). A tool that could not be started leaves its result
+      property unset, and the unexpanded ${...} text is not 0 either.
+    -->
     <condition property="rust.available">
-      <matches string="${rustc.version.result}" pattern="0" />
+      <and>
+        <equals arg1="${rustc.version.result}" arg2="0"/>
+        <equals arg1="${cargo.version.result}" arg2="0"/>
+      </and>
     </condition>
     <!-- echo message="${rust.available}"/>
     <echo message="Rust found" if:true="${rust.available}"/>
     <echo message="Rust not found" unless:true ="${rust.available}"/ -->
   </target>
-  <target name="rust-guard" depends="rust-check" unless="rust.available">
+
+  <!--
+    The dependency of every target that runs rustc or cargo, directly or
+    through the targets it calls. When rustc or cargo cannot be run,
+    rust-required fails the build if rust.enabled is on; otherwise this
+    target warns that the Rust targets are skipped. When both can be run,
+    neither of them does anything.
+  -->
+  <target name="rust-guard" depends="rust-check,rust-required" unless="rust.available">
     <echo level="warning">*** Rust not available. Skipping any Rust targets. ***</echo>
+  </target>
+
+  <!--
+    Fails the build when Rust support is enabled but rustc or cargo cannot
+    be run. Its if= is the one the Rust targets use, so it fails exactly
+    when they would otherwise run without the tools they need. The message
+    gives the result of each tool's version check, the PATH they were
+    looked for in, and the ways to fix the problem. The environment is read
+    only here, when the build is about to fail, because reading it copies
+    every variable into an Ant property (which ant -debug logs).
+  -->
+  <target name="rust-required" depends="rust-check" if="${rust.enabled}" unless="rust.available">
+    <property environment="rust.env"/>
+    <!-- Windows names the variable Path; Ant property names are case-sensitive. -->
+    <condition property="rust.env.PATH" value="${rust.env.Path}">
+      <isset property="rust.env.Path"/>
+    </condition>
+    <property name="rust.env.PATH" value="(not set)"/>
+    <!-- A tool that could not be started has no exit status or output:
+         exec has already logged the reason, as "Execute failed: ...". -->
+    <condition property="rustc.version.report"
+      value="exit status ${rustc.version.result}: ${rustc.version.output}"
+      else="could not be started (see &quot;Execute failed&quot; above)">
+      <isset property="rustc.version.result"/>
+    </condition>
+    <condition property="cargo.version.report"
+      value="exit status ${cargo.version.result}: ${cargo.version.output}"
+      else="could not be started (see &quot;Execute failed&quot; above)">
+      <isset property="cargo.version.result"/>
+    </condition>
+    <fail>The Rust targets are enabled (rust.enabled=${rust.enabled}), but they need rustc and cargo, and at least one of them could not be run:
+      rustc --version: ${rustc.version.report}
+      cargo --version: ${cargo.version.report}
+      PATH searched: ${rust.env.PATH}
+    To fix this, do one of the following:
+      - Install Rust, which provides rustc and cargo: https://rust-lang.org/tools/install/
+      - If Rust is installed, add the directory that holds rustc and cargo (usually ~/.cargo/bin, or %USERPROFILE%\.cargo\bin on Windows) to the PATH that Ant runs with.
+      - If rustc or cargo started but failed, fix the problem that its output, shown above, describes.
+      - To build without the Rust targets, leave out -Drust.enabled=true.</fail>
   </target>
 
   <macrodef name="congocc-use-bootstrap">

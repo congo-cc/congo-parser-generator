@@ -46,7 +46,10 @@
     </exec>
   </target>
 
-  <target name="rust-gen" depends="rust-guard" if="rust.available">
+  <!-- The Rust targets run only with -Drust.enabled=true, and then need
+       rustc and cargo on the PATH: without them, the build fails (see
+       rust.enabled in ../../common.xml). -->
+  <target name="rust-gen" depends="rust-guard" if="${rust.enabled}">
     <!-- -rust-allow-stubs: the grammar's Java code uses types and APIs that the
          Rust target does not translate (EnumSet fields, Token.setType, ...),
          so the Rust crate is generated with stubs for that code; the
@@ -54,13 +57,13 @@
     <congocc target="Java.ccc" args="-d ${basedir}/rust-javaparser -n -rust-allow-stubs" lang="rust"/>
   </target>
 
-  <target name="compile-rust" depends="rust-guard,rust-gen" if="rust.available">
+  <target name="compile-rust" depends="rust-guard,rust-gen" if="${rust.enabled}">
     <exec executable="cargo" dir="${basedir}/rust-javaparser" failonerror="true">
       <arg line="build" />
     </exec>
   </target>
 
-  <target name="test-rust" depends="rust-guard,compile-rust" if="rust.available">
+  <target name="test-rust" depends="rust-guard,compile-rust" if="${rust.enabled}">
     <!-- Tests disabled until handwritten Rust code is supplied.
          Eventually, the Rust parser will test against the same files as the Java parser.
     <delete dir="${basedir}/rust-javaparser/test-data" />

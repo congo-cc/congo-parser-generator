@@ -7,8 +7,8 @@
        rather than a misleading "no such target" or a partial Java build. -->
   <target name="rust-info">
     <echo>This example only builds a Rust parser.  Use:</echo>
-    <echo>  ant rust-gen     # regenerate the parser and restore hand-written files</echo>
-    <echo>  ant test-rust    # regenerate, restore, and run cargo test</echo>
+    <echo>  ant -Drust.enabled=true rust-gen     # regenerate the parser and restore hand-written files</echo>
+    <echo>  ant -Drust.enabled=true test-rust    # regenerate, restore, and run cargo test</echo>
     <echo>  ant clean                            # remove the generated rust-sqlparser/ directory</echo>
   </target>
 
@@ -16,7 +16,10 @@
     <delete dir="rust-sqlparser" />
   </target>
 
-  <target name="rust-gen" depends="rust-guard" if="rust.available">
+  <!-- The Rust targets run only with -Drust.enabled=true, and then need
+       rustc and cargo on the PATH: without them, the build fails (see
+       rust.enabled in ../../common.xml). -->
+  <target name="rust-gen" depends="rust-guard" if="${rust.enabled}">
     <java jar="../../congocc.jar" failonerror="true" fork="true">
       <assertions><enable /></assertions>
       <arg line="-n -lang rust -d ${basedir}/rust-sqlparser ${basedir}/SqlExprParser.ccc" />
@@ -36,7 +39,7 @@
     </copy>
   </target>
 
-  <target name="test-rust" depends="rust-guard,rust-gen" if="rust.available">
+  <target name="test-rust" depends="rust-guard,rust-gen" if="${rust.enabled}">
     <exec executable="cargo" dir="${basedir}/rust-sqlparser" failonerror="true">
       <arg line="test -- --nocapture" />
     </exec>

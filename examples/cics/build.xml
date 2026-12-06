@@ -72,7 +72,10 @@
     </exec>
   </target>
 
-  <target name="rust-gen" depends="rust-guard" if="rust.available">
+  <!-- The Rust targets run only with -Drust.enabled=true, and then need
+       rustc and cargo on the PATH: without them, the build fails (see
+       rust.enabled in ../../common.xml). -->
+  <target name="rust-gen" depends="rust-guard" if="${rust.enabled}">
     <congocc target="Cics.ccc" lang="rust" args="-n -d ${basedir}/rust-cicsparser"/>
     <delete dir="${basedir}/rust-cicsparser/test-data" />
     <mkdir dir="${basedir}/rust-cicsparser/test-data" />
@@ -81,7 +84,7 @@
     </copy>
   </target>
 
-  <target name="test-rust" depends="rust-guard,rust-gen" if="rust.available">
+  <target name="test-rust" depends="rust-guard,rust-gen" if="${rust.enabled}">
     <exec executable="cargo" dir="${basedir}/rust-cicsparser" failonerror="true">
       <arg line="test -- --nocapture" />
     </exec>

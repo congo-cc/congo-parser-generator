@@ -914,3 +914,8 @@ Which approach do you want? If it's 4, I'd start with step 1. I can also turn th
 ✻ Worked for 13m 9s · done 2:52 PM
 
 --------------------------- End Response
+
+
+--------------------------- Build Updates
+
+Currently, running "ant clean -Drust.enabled=true" from the project directory does not invoke "ant clean" in examples/rust/build.xml.  Please fix this. 

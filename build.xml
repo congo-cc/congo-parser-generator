@@ -96,10 +96,22 @@
     <antcall target="test" />
   </target>
 
-  <target name="clean" depends="init-template-submodule">
+  <target name="clean" depends="init-template-submodule,clean-rust">
     <delete file="congocc.jar" />
     <delete dir="build" />
     <ant target="clean" dir="template-engine" />
+  </target>
+
+  <!--
+    Removes what the Rust-language example (examples/rust) generates and
+    builds: the Java parser, the generated Rust crate, the cargo target
+    directory and the tree dumps. It runs only when Rust support is enabled
+    (ant clean -Drust.enabled=true; see rust.enabled in common.xml). The
+    nested ant call uses examples/rust/build.xml's own clean target, so the
+    list of generated paths stays in that one file.
+  -->
+  <target name="clean-rust" if="${rust.enabled}">
+    <ant target="clean" dir="examples/rust" inheritall="false" />
   </target>
 
   <target name="parser-gen" unless="parser.uptodate">
@@ -170,7 +182,15 @@
     </copy>
   </target>
 
-  <target name="test" depends="jar">
+  <!--
+    Tests the examples. Their Rust targets (reached through test-all and the
+    test-rust calls below) run only with -Drust.enabled=true: see
+    rust.enabled in common.xml. For all the Rust tests, use test-rust.
+    rust-guard comes first so that, with -Drust.enabled=true but no rustc
+    or cargo that can be run, the build fails at once rather than partway
+    through the examples.
+  -->
+  <target name="test" depends="rust-guard,jar">
     <echo>Testing the JSON Parser</echo>
     <ant dir="examples/json" target="clean" />
     <ant dir="examples/json" target="test-all" />
@@ -220,7 +240,12 @@
     <ant dir="examples/cics" target="test-java" />
   </target>
 
-  <target name="test-rust-formatter" depends="jar,rust-guard" if="rust.on">
+  <!--
+    Runs only with -Drust.enabled=true (see rust.enabled in common.xml). It
+    does not depend on rust-guard: RustFormatterTest is a Java program that
+    needs neither rustc nor cargo, so it can run without them.
+  -->
+  <target name="test-rust-formatter" depends="jar" if="${rust.enabled}">
     <echo>Running RustFormatter golden-file tests</echo>
     <javac
       srcdir="tests/rust-formatter"
@@ -236,7 +261,14 @@
     </java>
   </target>
 
-  <target name="test-rust" depends="jar,rust-guard" if="rust.on">
+  <!--
+    The Rust tests of the examples (examples/rust included) and of the Rust
+    target itself (test-rust-codegen). Runs only with -Drust.enabled=true
+    (see rust.enabled in common.xml); ant test does not run it. rust-guard
+    comes first so that, without rustc or cargo that can be run, the build
+    fails before building congocc.jar.
+  -->
+  <target name="test-rust" depends="rust-guard,jar" if="${rust.enabled}">
     <echo>Testing Rust parser generation</echo>
     <ant dir="examples/json" target="test-rust" />
     <ant dir="examples/lua" target="test-rust" />
@@ -327,12 +359,16 @@
     Tests of the Rust target (tests/rust-codegen/README.md): the
     -rust-allow-stubs flag, the diagnostics for Java code that cannot be
     translated to Rust, and the feature grammars, whose Rust parsers must
-    build the same trees as their Java parsers.  Needs cargo.  To run only
-    the tests whose names contain a text, pass it with -only, for example
+    build the same trees as their Java parsers.  Needs rustc and cargo: it
+    runs whenever they can be run, with or without -Drust.enabled=true.
+    When they cannot, it is skipped after a warning, or, with
+    -Drust.enabled=true, rust-guard fails the build (before building
+    congocc.jar, as it comes first).  To run only the tests whose names
+    contain a text, pass it with -only, for example
     ant test-rust-codegen -Drust-codegen.args="-only features/lexing"
   -->
   <property name="rust-codegen.args" value="" />
-  <target name="test-rust-codegen" depends="jar,rust-guard" if="rust.available">
+  <target name="test-rust-codegen" depends="rust-guard,jar" if="rust.available">
     <echo>Testing the Rust target (tests/rust-codegen)</echo>
     <mkdir dir="build/rust-codegen-tests/classes" />
     <javac srcdir="tests/rust-codegen" includes="org/**/*.java" destdir="build/rust-codegen-tests/classes"

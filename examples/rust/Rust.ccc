@@ -14,6 +14,12 @@ ENSURE_FINAL_EOL;
 DEACTIVATE_TOKENS=SHE_BANG, LT_LT, GT_GT;
 TAB_SIZE=4;
 REQUIRE_TOKEN_DECLARATION;
+// The extension of the test files: the tests/parse_files.rs harness of the
+// generated Rust crate parses the files in its test-data/ directory that have
+// this extension (txt if it is not set). It is ignored when this file is
+// INCLUDEd, as in src/grammars/RustInternal.ccc: only the top-level grammar's
+// TEST_EXTENSION counts.
+TEST_EXTENSION=rs;
 
 INCLUDE "RustLexer.ccc"
 

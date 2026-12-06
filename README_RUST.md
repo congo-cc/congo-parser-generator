@@ -5,25 +5,46 @@ Each generated crate includes a lexer, parser, arena-based AST, visitor trait, A
 and Wadler-Lindig pretty-printer.
 
 ## Building with Rust Support
-By default, this project's build.xml files have property `rust.enabled` set to `false`, which 
-disables Rust support.  To enable the generation of Rust parsers, first 
+By default, this project's build.xml files import common.xml, which has property `rust.enabled` set to `false`.  This 
+property disables Rust support by default.  To enable the generation of Rust parsers, first 
 [install Rust](https://rust-lang.org/tools/install/), then use `ant -Drust.enabled=true` as shown below:
 
 ```bash
-ant build -Drust.enabled=true
 ant test -Drust.enabled=true
 ```
 
+With `-Drust.enabled=true`, `rustc` and `cargo` must both be on the `PATH`: if either of them cannot be
+run, the build fails, with a message that shows what went wrong and how to fix it.
+
 ## Quick Start
-Assuming CongoCC was built with Rust support enabled:
+Build `congocc.jar` with `ant jar` (no Rust setting is needed: every build of the jar can generate Rust, and
+`rust.enabled` only controls the Ant build's own Rust targets), and [install Rust](https://rust-lang.org/tools/install/).
+Then, from the root of this repository:
 ```bash
-# Generate a Rust parser from a grammar file
-java -jar congocc.jar -n -lang rust -d my-parser examples/json/JSON.ccc
+# Generate a Rust parser crate from a grammar file, into examples/json/my-parser
+cd examples/json
+java -jar ../../congocc.jar -n -lang rust -d my-parser JSON.ccc
+
+# Give the crate's tests their input: the example's test files except invalid.json
+mkdir -p my-parser/test-data
+cp testfiles/*.json my-parser/test-data/
+rm my-parser/test-data/invalid.json
 
 # Build and test
 cd my-parser
 cargo test
 ```
+
+- A relative `-d` directory is resolved against the grammar file's directory, not the current one (an absolute one
+  is used as is): run from the root of the repository, `-d my-parser examples/json/JSON.ccc` would also write the
+  crate to `examples/json/my-parser`.
+- `cargo test` runs the crate's `tests/parse_files.rs`, which parses each file in `test-data/` (next to `Cargo.toml`)
+  whose extension is the grammar's `TEST_EXTENSION` (`json` for `JSON.ccc`, `txt` if the grammar does not set it).
+  It fails if `test-data/` is missing, if it holds no such file, or if any of those files does not parse: hence the
+  removal of `invalid.json`, which has deliberate syntax errors.  `cargo test -- --nocapture` also prints the result
+  for each file, and the totals.
+- The JSON example's `ant rust-gen` does the same for its own two crates, `rust-jsonparser` and `rust-jsoncparser`:
+  see [Building and Running the Rust Examples](#building-and-running-the-rust-examples).
 
 ## Generated Files
 
@@ -38,7 +59,7 @@ cargo test
 | `error.rs` | `ParseError` type with location and expected-set info |
 | `visitor.rs` | `Visitor` trait and `AstMapper` for AST transformation |
 | `pretty.rs` | Wadler-Lindig pretty-printer with configurable width |
-| `tests/parse_files.rs` | Integration test harness that parses `test-data/` files |
+| `tests/parse_files.rs` | Integration test harness: `cargo test` parses each file in `test-data/` (next to `Cargo.toml`) whose extension is the grammar's `TEST_EXTENSION` (`txt` if it is not set) |
 
 ## Usage
 
@@ -376,10 +397,16 @@ The following grammars generate fully compiling and tested Rust parsers:
 | Python (`Python.ccc`) | Generates | Extensive INJECT blocks need manual Rust porting |
 | Preprocessor (`Preprocessor.ccc`) | Generates | Heavily code-action-driven, needs manual work |
 
-Complex grammars with Java INJECT blocks generate parsers that compile except for
-the injected Java code. The translator emits FIXME comments for untranslatable
+By default, Rust parser generation will fail if the grammar contains Java INJECT blocks that
+cannot be automatically translated into Rust code.  The generator exits with status 1 and the generated 
+code contains a compile_error! with a message.
+
+This default behavior can be overriden by using the `-rust-allow-stubs` (or -`-rust-allow-stubs`) flag on 
+parser generation.  This flag causes the translator to emit FIXME comments for untranslatable
 constructs. To complete these parsers, consult the `FIXME.md` and `inject.rs` files in the generated
-code to determine how and where the Rust translation of Java code needs to be provided.
+code to determine how and where the Rust translation of Java code needs to be provided. See 
+[examples/java/build.xml](examples/java/build.xml) for flag usage and 
+[docs/rust-target-hybrid-pr.md](docs/rust-target-hybrid-pr.md) for discussion.
 
 ## Building and Running the Rust Examples
 
@@ -388,16 +415,17 @@ and exercise every supported grammar is from the project root:
 
 ```bash
 # Build congocc.jar, regenerate every Rust parser, run all cargo tests.
-ant test-rust
+# Rust support is off by default; -Drust.enabled=true turns it on.
+ant test-rust -Drust.enabled=true
 ```
 
 Or per-grammar:
 
 ```bash
-cd examples/json && ant test-rust
-cd examples/lua && ant test-rust
-cd examples/cics && ant test-rust
-cd examples/arithmetic && ant test-rust
+cd examples/json && ant test-rust -Drust.enabled=true
+cd examples/lua && ant test-rust -Drust.enabled=true
+cd examples/cics && ant test-rust -Drust.enabled=true
+cd examples/arithmetic && ant test-rust -Drust.enabled=true
 ```
 
 Each example's `ant rust-gen` target invokes `congocc.jar` to (re)generate
@@ -409,7 +437,7 @@ To work with a single crate directly:
 
 ```bash
 # Generate once via ant, then iterate with cargo:
-cd examples/arithmetic && ant rust-gen
+cd examples/arithmetic && ant rust-gen -Drust.enabled=true
 cd rust-arith2
 cargo build
 cargo test

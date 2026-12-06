@@ -1,4 +1,16 @@
 <project name="Rust Parser" default="build">
+  <!--
+    In this directory, Rust support is on by default: whoever runs this
+    build directly is assumed to want the Rust targets. Ant keeps the first
+    value a property gets, so this line, placed before the import of
+    common.xml (whose default is false), sets the default for this file
+    only: -Drust.enabled=false still turns the Rust targets off, and a
+    build that calls this one, such as the root build's test-rust, still
+    passes its own value. With rust.enabled on, rustc and cargo must be on
+    the PATH, or the build fails with a message that says why (rust-guard
+    in ../../common.xml).
+  -->
+  <property name="rust.enabled" value="true"/>
   <import file="../../common.xml"/>
   <target name="clean">
     <delete dir="org" />
@@ -43,7 +55,9 @@
   <!-- ==================================================================
        The Rust parser generated from the same grammar.
 
-       rust-gen      generates the Rust crate into rust-rustparser/.  No Java
+       rust-gen      generates the Rust crate into rust-rustparser/, and
+                     copies testfiles/ into its test-data/ for the crate's
+                     own tests (cargo test in rust-rustparser).  No Java
                      code of the grammar may be left untranslated: the
                      generator fails if any is (no -rust-allow-stubs here).
        compile-rust  builds the crate and its test harness (rust-harness/),
@@ -54,7 +68,8 @@
                      syntax error at the same place for every file in
                      invalid-testfiles/
                      (TreeDump.java writes the Java parser's trees,
-                     rust-harness compares).
+                     rust-harness compares); last, runs the crate's own
+                     tests, which parse every file in test-data/.
        bench         measures both parsers on testfiles/ (not part of the
                      tests: timings depend on the machine).
        ================================================================== -->
@@ -69,17 +84,28 @@
       includes="TreeDump.java" />
   </target>
 
-  <target name="rust-gen" depends="rust-guard" if="rust.available">
+  <!-- The Rust targets run only with rust.enabled on, which is the default
+       in this directory (see the top of this file). -->
+  <target name="rust-gen" depends="rust-guard" if="${rust.enabled}">
     <congocc target="Rust.ccc" args="-n -d ${basedir}/rust-rustparser" lang="rust"/>
+    <!-- Fill test-data/ for the crate's own tests (tests/parse_files.rs),
+         so that cargo test works in rust-rustparser: they parse each file
+         there with the extension rs (TEST_EXTENSION in Rust.ccc).
+         invalid-testfiles/ is left out: its files are not valid Rust. -->
+    <delete dir="${basedir}/rust-rustparser/test-data" />
+    <mkdir dir="${basedir}/rust-rustparser/test-data" />
+    <copy todir="${basedir}/rust-rustparser/test-data">
+      <fileset dir="${basedir}/testfiles" includes="*.rs" />
+    </copy>
   </target>
 
-  <target name="compile-rust" depends="rust-guard,rust-gen" if="rust.available">
+  <target name="compile-rust" depends="rust-guard,rust-gen" if="${rust.enabled}">
     <exec executable="cargo" dir="${basedir}/rust-harness" failonerror="true">
       <arg line="build --release" />
     </exec>
   </target>
 
-  <target name="test-rust" depends="rust-guard,compile-tree-dump,compile-rust" if="rust.available">
+  <target name="test-rust" depends="rust-guard,compile-tree-dump,compile-rust" if="${rust.enabled}">
     <exec executable="cargo" dir="${basedir}/rust-harness" failonerror="true">
       <arg line="test --release" />
     </exec>
@@ -99,9 +125,15 @@
       <arg value="${basedir}/testfiles" />
       <arg value="${basedir}/invalid-testfiles" />
     </exec>
+    <!-- The crate's own tests, as the other examples run them: this checks
+         that cargo test works in rust-rustparser, with the test-data/ that
+         rust-gen fills. -->
+    <exec executable="cargo" dir="${basedir}/rust-rustparser" failonerror="true">
+      <arg line="test -- --nocapture" />
+    </exec>
   </target>
 
-  <target name="bench" depends="rust-guard,compile-tree-dump,compile-rust" if="rust.available">
+  <target name="bench" depends="rust-guard,compile-tree-dump,compile-rust" if="${rust.enabled}">
     <java fork="true" classpath="." failonerror="true" classname="TreeDump">
       <arg line="-bench 10 testfiles" />
     </java>

@@ -14,12 +14,13 @@ root:
 ```sh
 ant test-rust-codegen                                          # all the tests
 ant test-rust-codegen -Drust-codegen.args="-only features/lexing"   # some of them
-ant test-rust -Drust.on=true                  # these tests and the Rust example tests
+ant test-rust -Drust.enabled=true             # these tests and the Rust example tests
 ```
 
-`ant test-rust-codegen` builds `congocc.jar` first.  If `rustc` is not on the
-`PATH`, the target prints a warning and does nothing.  The tests can also be
-run by hand, after `ant jar`:
+`ant test-rust-codegen` builds `congocc.jar` first.  If `rustc` or `cargo`
+cannot be run, the target prints a warning and does nothing, or, with
+`-Drust.enabled=true`, fails the build with a message that says why.  The
+tests can also be run by hand, after `ant jar`:
 
 ```sh
 javac --release 17 -cp congocc.jar -d build/rust-codegen-tests/classes \

@@ -71,7 +71,10 @@
     </exec>
   </target>
 
-  <target name="rust-parser-gen" depends="rust-guard" if="rust.available">
+  <!-- The Rust targets run only with -Drust.enabled=true, and then need
+       rustc and cargo on the PATH: without them, the build fails (see
+       rust.enabled in ../../common.xml). -->
+  <target name="rust-parser-gen" depends="rust-guard" if="${rust.enabled}">
     <java jar="../../congocc.jar" failonerror="true" fork="true">
       <assertions><enable /></assertions>
       <arg line="-n -lang rust -d ${basedir}/rust-luaparser ${basedir}/Lua.ccc" />
@@ -83,7 +86,7 @@
     </copy>
   </target>
 
-  <target name="test-rust" depends="rust-guard,rust-parser-gen" if="rust.available">
+  <target name="test-rust" depends="rust-guard,rust-parser-gen" if="${rust.enabled}">
     <exec executable="cargo" dir="${basedir}/rust-luaparser" failonerror="true">
       <arg line="test -- --nocapture" />
     </exec>
