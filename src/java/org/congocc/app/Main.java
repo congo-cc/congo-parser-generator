@@ -260,20 +260,108 @@ public final class Main {
             System.exit(-1);
         }
         if (outputDirectory != null) {
-            if (!Files.exists(outputDirectory)) {
-                try {Files.createDirectories(outputDirectory);}
-                catch (IOException ioe) {
-                    System.err.println("Cannot create directory " + outputDirectory);
-                    System.exit(-1);
-                }
-                if (!Files.isWritable(outputDirectory)) {
-                    System.err.println("Cannot write to directory " + outputDirectory);
-                    System.exit(-1);
-                }
+            String problem = prepareOutputDirectory(grammarFile, outputDirectory);
+            if (problem != null) {
+                System.err.println(problem);
+                System.exit(-1);
             }
         }
+        // The -d value is passed on as it was given: the generator resolves a relative
+        // one the same way (AppSettings.resolveOutputDirectory), so it writes where
+        // prepareOutputDirectory looked, unless the grammar sets BASE_SRC_DIR, which
+        // takes precedence over -d (AppSettings.getParserOutputDirectory).
         int errorcode = mainProgram(grammarFile, outputDirectory, codeLang, quiet, rustAllowStubs, preprocessorSymbols);
         System.exit(errorcode);
+    }
+
+    /**
+     * Checks the output directory given with {@code -d} before anything is generated,
+     * and creates it if it does not exist yet, so that a directory that cannot be used
+     * is reported in a few clear lines rather than by a stack trace in the middle of
+     * code generation.
+     *
+     * <p>The directory checked is the one the generator writes to: a relative
+     * {@code -d} is resolved against the grammar file's directory, not against the
+     * current directory ({@link AppSettings#resolveOutputDirectory}).  Checking the
+     * path as given, relative to the current directory, created an empty directory
+     * there whenever the generator ran from anywhere else, failed when the current
+     * directory could not be written to, and never checked the directory actually
+     * written to.</p>
+     *
+     * @param grammarFile     the grammar file, as given on the command line
+     * @param outputDirectory the directory, as given with {@code -d}
+     * @return null if the directory exists, or has now been created, and can be written
+     *         to; otherwise the error message, which says what is wrong with which
+     *         directory, why that directory, how to fix it, and where in this file the
+     *         problem was found
+     */
+    static String prepareOutputDirectory(Path grammarFile, Path outputDirectory) {
+        Path directory = AppSettings.resolveOutputDirectory(grammarFile, outputDirectory);
+        if (Files.exists(directory) && !Files.isDirectory(directory)) {
+            return outputDirectoryProblem(directory, "is not a directory", grammarFile, outputDirectory,
+                "remove or rename that file, or give -d another path (a directory that does not exist yet is created)",
+                sourceLocation());
+        }
+        try {
+            Files.createDirectories(directory);
+        } catch (IOException e) {
+            return outputDirectoryProblem(directory, "cannot be created (" + e + ")", grammarFile, outputDirectory,
+                "make sure that every part of that path that exists is a directory you can write to, "
+                    + "or give -d another directory",
+                sourceLocation());
+        }
+        if (!Files.isWritable(directory)) {
+            return outputDirectoryProblem(directory, "cannot be written to", grammarFile, outputDirectory,
+                "give yourself write permission on that directory, or give -d another directory",
+                sourceLocation());
+        }
+        return null;
+    }
+
+    /**
+     * Words the error message for an output directory that cannot be used.
+     *
+     * @param directory   the directory, as resolved
+     * @param problem     what is wrong with it, to follow "the output directory ... "
+     * @param grammarFile the grammar file, as given
+     * @param given       the directory, as given with -d
+     * @param remedy      how to fix the problem
+     * @param location    where the problem was found ({@link #sourceLocation()})
+     */
+    private static String outputDirectoryProblem(Path directory, String problem, Path grammarFile, Path given,
+                                                 String remedy, String location) {
+        StringBuilder message = new StringBuilder("Error: the output directory ")
+            .append(directory).append(' ').append(problem).append('.')
+            .append("\n  It is the directory given with -d ").append(given);
+        if (given.isAbsolute()) {
+            message.append('.');
+        } else {
+            // Say why that directory: users often expect a relative path to be
+            // relative to the current directory.  (The grammar's directory is the
+            // empty path resolved like -d, so that it is computed as -d was.)
+            Path grammarDirectory = AppSettings.resolveOutputDirectory(grammarFile, Paths.get(""));
+            message.append(", which is relative: CongoCC resolves it against the directory of the grammar file, ")
+                .append(grammarDirectory)
+                .append(", not against the current directory (an absolute -d is used as it is).");
+        }
+        return message.append("\n  To fix: ").append(remedy).append('.')
+            .append("\n  (Reported by ").append(location).append(')')
+            .toString();
+    }
+
+    /**
+     * @return the method, source file and line that called this method, for error
+     *         messages that say where a problem was found
+     */
+    private static String sourceLocation() {
+        // A StackWalker, not a Throwable's stack trace, which a JVM option
+        // (-XX:-StackTraceInThrowable) can leave empty.
+        return StackWalker.getInstance()
+            .walk(frames -> frames.skip(1).findFirst())
+            .map(caller -> caller.getClassName() + "." + caller.getMethodName() + "("
+                + (caller.getFileName() == null ? "unknown file" : caller.getFileName())
+                + (caller.getLineNumber() < 0 ? "" : ":" + caller.getLineNumber()) + ")")
+            .orElse(Main.class.getName() + " (location unknown)");
     }
 
     /**
@@ -288,6 +376,7 @@ public final class Main {
     /**
      * @param grammarPath The input file
      * @param outputDir The output directory, if this is null, just use the directory where the input file is.
+     *                  A relative path is relative to the directory of the input file.
      * @param quiet Whether to be silent (or quiet). Currently does nothing!
      * @return error code
      */
@@ -305,7 +394,11 @@ public final class Main {
      * </pre>
      *
      * @param grammarPath    the grammar file
-     * @param outputDir      the output directory; if null, files are generated next to the grammar
+     * @param outputDir      the output directory; if null, files are generated next to the grammar.
+     *                       A relative path is relative to the grammar file's directory, not to the
+     *                       current directory ({@link AppSettings#resolveOutputDirectory}).  Unlike
+     *                       the command line, this method does not check the directory first: one
+     *                       that cannot be used fails with an {@link IOException}.
      * @param codeLang       the target language: java, python, csharp or rust
      * @param quiet          whether to print less
      * @param rustAllowStubs only for the Rust target: replace Java code that cannot be translated

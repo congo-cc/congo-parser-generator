@@ -243,6 +243,50 @@ public class AppSettings {
         return outputDir == null ? "." : outputDir.toString();
     }
 
+    /**
+     * Resolves an output directory the way CongoCC documents the {@code -d} flag (and
+     * the {@code BASE_SRC_DIR} and {@code OUTPUT_DIRECTORY} settings): an absolute path
+     * is used as it is, and a relative one is relative to the directory of the grammar
+     * file, not to the current directory.
+     *
+     * <p>The command line, which checks the directory before anything is generated
+     * ({@link Main#main(String[])}), and the generator, which writes to it
+     * ({@link #getParserOutputDirectory()}), both go through this method, so that they
+     * cannot disagree about where the directory is.  (They once did: the command line
+     * checked, and created, a relative {@code -d} relative to the current directory.)</p>
+     *
+     * <p>Examples, for a grammar file given as {@code examples/json/JSON.ccc} while the
+     * current directory is {@code /work/congo}:</p>
+     * <pre>
+     *   Path grammar = Path.of("examples/json/JSON.ccc");
+     *   AppSettings.resolveOutputDirectory(grammar, Path.of("my-parser"));        // /work/congo/examples/json/my-parser
+     *   AppSettings.resolveOutputDirectory(grammar, Path.of("../../build/gen"));  // /work/congo/build/gen
+     *   AppSettings.resolveOutputDirectory(grammar, Path.of("/tmp/out"));         // /tmp/out
+     * </pre>
+     *
+     * @param grammarFile the grammar file; a relative path is relative to the current
+     *                    directory, as on the command line
+     * @param directory   the output directory, absolute or relative
+     * @return {@code directory} itself if it is absolute; otherwise the absolute,
+     *         normalized path that it names relative to the grammar file's directory
+     * @throws NullPointerException if either argument is null
+     */
+    public static Path resolveOutputDirectory(Path grammarFile, Path directory) {
+        Objects.requireNonNull(grammarFile, "the grammar file is null");
+        Objects.requireNonNull(directory, "the output directory is null");
+        if (directory.isAbsolute()) {
+            return directory;
+        }
+        Path grammarDirectory = grammarFile.toAbsolutePath().getParent();
+        if (grammarDirectory == null) {
+            // The "grammar file" is a root directory, which only a mistaken command
+            // line names (the parser rejects it later): no directory is above it, so
+            // resolve against the root itself rather than fail here.
+            grammarDirectory = grammarFile.toAbsolutePath();
+        }
+        return grammarDirectory.resolve(directory).normalize();
+    }
+
     public Path getParserOutputDirectory() throws IOException {
         String baseSrcDir = (String) settings.get("BASE_SRC_DIR");
         if (baseSrcDir == null) {
@@ -250,8 +294,7 @@ public class AppSettings {
         }
         Path dir = Paths.get(baseSrcDir);
         if (!dir.isAbsolute()) {
-            Path inputFileDir = filename.toAbsolutePath().getParent();
-            dir = inputFileDir.resolve(baseSrcDir).normalize();
+            dir = resolveOutputDirectory(filename, dir);
             outputDir = dir;
         }
         String packageName = getParserPackage();

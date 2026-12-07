@@ -120,10 +120,22 @@
   <target name="preprocessor-gen" unless="preprocessor.uptodate">
     <congocc-use-bootstrap target="examples/preprocessor/Preprocessor.ccc" />
   </target>
+  <!--
+    The -d is absolute: this repository's build/generated-java, which is also
+    what ../../build/generated-java names relative to the grammar's directory.
+    The relative form works with a congocc.jar built from this source, but
+    this target runs the bootstrap jar, bin/congocc.jar, and a jar built
+    before the fix in Main.prepareOutputDirectory checks and creates a
+    relative -d against the current directory, here the repository's root:
+    it left an empty build/generated-java two levels above the repository.
+    The quotes keep a repository path that contains spaces in one argument:
+    congocc-use-bootstrap passes args on with <arg line="..."/>, which splits
+    at spaces outside quotes.
+  -->
   <target name="ppline-gen" unless="ppline.uptodate">
     <congocc-use-bootstrap
       target="examples/csharp/PPDirectiveLine.ccc"
-      args="-n -q -d ../../build/generated-java"
+      args="-n -q -d &quot;${basedir}/build/generated-java&quot;"
     />
   </target>
   <target name="python-gen" unless="python.uptodate">
@@ -188,9 +200,10 @@
     rust.enabled in common.xml. For all the Rust tests, use test-rust.
     rust-guard comes first so that, with -Drust.enabled=true but no rustc
     or cargo that can be run, the build fails at once rather than partway
-    through the examples.
+    through the examples.  The tests of the command line (test-cli), which
+    need only Java, run before the examples.
   -->
-  <target name="test" depends="rust-guard,jar">
+  <target name="test" depends="rust-guard,jar,test-cli">
     <echo>Testing the JSON Parser</echo>
     <ant dir="examples/json" target="clean" />
     <ant dir="examples/json" target="test-all" />
@@ -222,7 +235,7 @@
     <ant dir="examples/sqlexpr" target="test-rust" />
   </target>
 
-  <target name="test-java" depends="jar">
+  <target name="test-java" depends="jar,test-cli">
     <echo>Testing the Java parser standalone"</echo>
     <!--ant
     dir="examples/java" target="clean" /-->
@@ -385,6 +398,30 @@
       <arg value="--work" />
       <arg value="${basedir}/build/rust-codegen-tests" />
       <arg line="${rust-codegen.args}" />
+    </java>
+  </target>
+
+  <!--
+    Tests of the command line's output directory, the -d flag
+    (tests/cli/README.md): they run congocc.jar as a separate process from
+    directories of their choice, and check where it writes, that it writes
+    nothing anywhere else, and its error messages.  They need only Java;
+    ant test and ant test-java run them too.
+  -->
+  <target name="test-cli" depends="jar">
+    <echo>Testing the command line (tests/cli)</echo>
+    <mkdir dir="build/cli-tests/classes" />
+    <javac srcdir="tests/cli" includes="org/**/*.java" destdir="build/cli-tests/classes"
+           classpath="congocc.jar" includeantruntime="false" release="17" encoding="UTF-8" debug="true" />
+    <java classname="org.congocc.app.OutputDirectoryTest" fork="true" failonerror="true" dir="${basedir}">
+      <classpath>
+        <pathelement location="build/cli-tests/classes" />
+        <pathelement location="congocc.jar" />
+      </classpath>
+      <arg value="--jar" />
+      <arg value="${basedir}/congocc.jar" />
+      <arg value="--work" />
+      <arg value="${basedir}/build/cli-tests/work" />
     </java>
   </target>
 

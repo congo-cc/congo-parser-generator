@@ -340,8 +340,8 @@ public final class RustCodegenTest {
             command.addAll(List.of("-lang", lang));
         }
         command.addAll(Arrays.asList(flags));
-        // An absolute -d: a relative one is created relative to the current
-        // directory but used relative to the grammar's directory.
+        // An absolute -d, which names the same directory wherever the generator
+        // runs (a relative one is relative to the grammar's directory).
         command.addAll(List.of("-d", output.toString(), grammar.toString()));
         return run(grammar.getParent(), Map.of(), command);
     }
