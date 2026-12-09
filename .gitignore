@@ -54,7 +54,7 @@ __pycache__/*
 /examples/sqlexpr/rust-sqlparser/*
 /examples/rust/org/*
 /examples/rust/rust-rustparser/*
-/examples/rust/rust-harness/target/*
+/examples/rust/rustparser/target
 /examples/rust/rust-harness/Cargo.lock
 /examples/rust/tree-dumps/*
 /sandbox/peg/*
