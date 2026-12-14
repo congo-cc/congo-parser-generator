@@ -3,6 +3,7 @@ package org.congocc.codegen.rust;
 import org.congocc.parser.CongoCCParser;
 import org.congocc.parser.Node;
 import org.congocc.parser.rust.ast.*;
+import org.congocc.parser.rust.RustLexer;
 import org.congocc.parser.rust.RustToken;
 import org.congocc.parser.rust.RustToken.TokenType;
 import static org.congocc.parser.rust.RustToken.TokenType.*;
@@ -12,6 +13,7 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -19,6 +21,26 @@ import java.util.Set;
  * (https://doc.rust-lang.org/style-guide/). Drop-in replacement for the
  * earlier token-only formatter that only handled '{', '}' and ';'.
  *
+ * <h2>Usage</h2>
+ * <p>Parse the source with {@link CongoCCParser#parseRustFile(String, CharSequence)}
+ * (or {@link CongoCCParser#parseRustFile(Path)}) and pass the tree to
+ * {@link #format(Node)}, which returns the formatted text:</p>
+ * <pre>{@code
+ *   Crate crate = CongoCCParser.parseRustFile("hello.rs", "fn main(){\nprint!(\"Hello\");\n}\n");
+ *   String formatted = new RustFormatter().format(crate);
+ *   // formatted is "fn main() {\n    print!(\"Hello\");\n}\n"
+ * }</pre>
+ * <p>Parsing input that is not valid Rust throws
+ * {@link org.congocc.parser.ParseException}, whose message gives the file,
+ * line and column of the error. From the command line,
+ * {@code java -cp congocc.jar org.congocc.codegen.rust.RustFormatter file.rs}
+ * prints the formatted file.</p>
+ *
+ * <p>An instance can format any number of trees, one after the other: each
+ * call of {@link #format(Node)} starts afresh. An instance is not thread-safe:
+ * give each thread its own.</p>
+ *
+ * <h2>How it works</h2>
  * <p>This implementation walks the parsed AST as a token stream and decides,
  * for each token, whether it should be preceded by a space, a newline (with
  * indentation), or nothing. Decisions are made from:
@@ -39,7 +61,18 @@ import java.util.Set;
  *       line of its own at the parent indent. Empty blocks render as
  *       {@code {}}.</li>
  *   <li>{@code }} followed by {@code else}, {@code ;}, {@code ,}, {@code )},
- *       {@code ]}, {@code .}, {@code ?} stays on the same line.</li>
+ *       {@code ]}, {@code .}, {@code ?} or {@code =>} stays on the same
+ *       line. The last of these keeps a match arm whose pattern ends with
+ *       a {@code }} (a struct pattern) on one line: {@code } => body}.</li>
+ *   <li>Each match arm starts a new line. As rustfmt does, an arm whose
+ *       body is a block ({@code { ... }} or {@code 'label: { ... }}) has
+ *       no comma after it, and every other arm has one, the last arm
+ *       included.</li>
+ *   <li>A trailing comma before the closing delimiter of a list that is
+ *       laid out on one line is dropped, as rustfmt does: {@code f(a, b,)}
+ *       becomes {@code f(a, b)}. The comma of a one-element tuple,
+ *       {@code (a,)}, is kept: Rust needs it. So are the commas in a macro
+ *       invocation's arguments, whose meaning only the macro knows.</li>
  *   <li>Spaces around binary operators; no space around {@code ::},
  *       {@code .}, {@code ..}, {@code ..=}.</li>
  *   <li>Space after {@code ,}, {@code :} (in type/field annotations) and
@@ -47,17 +80,21 @@ import java.util.Set;
  *   <li>No space between an identifier (or {@code )}, {@code ]}, {@code ?},
  *       turbofish {@code >}) and a following {@code (} or {@code [}, so that
  *       function calls and indexing render contiguously.</li>
- *   <li>Comments preserved: a line comment ({@code //}) keeps the same
- *       trailing-vs-own-line position it had in the source (decided by
- *       whether the source had a newline between the previous token and
- *       the comment).</li>
+ *   <li>Comments preserved: a comment keeps the same trailing-vs-own-line
+ *       position it had in the source (decided by whether the source had a
+ *       newline between the previous token and the comment), except that a
+ *       comment right after the {@code {} that opens a block moves to the
+ *       block's first line, as rustfmt does. Code that the source put on a
+ *       line after a comment that has a line of its own starts a new line
+ *       too.</li>
  *   <li>Blank lines from the source (runs of two or more newlines) are
- *       preserved as a single blank line between items.</li>
+ *       preserved as a single blank line between items, before and after
+ *       comments too. Blank lines hold no spaces.</li>
  * </ul>
  *
- * <p>The class preserves the original public interface
- * ({@link #main(String[])} and {@link #formatFile(String)}) so it is a
- * drop-in replacement.
+ * <p>Besides {@link #format(Node)}, the class keeps the interface of the
+ * formatter it replaced: {@link #main(String[])} and
+ * {@link #formatFile(String)}.
  */
 public class RustFormatter extends Node.Visitor {
     { this.visitUnparsedTokens = true; }
@@ -78,8 +115,37 @@ public class RustFormatter extends Node.Visitor {
     private int pendingBlankLines;
     /** A newline has been requested before the next non-whitespace token. */
     private boolean wantNewlineNext;
-    /** Source-driven: at least one newline appeared in whitespace since last code token. */
+    /**
+     * Source-driven: at least one newline appeared in the source between the
+     * last token or comment emitted and the one being emitted.
+     */
     private boolean sawSourceNewline;
+    /**
+     * End offset, in the source, of the last token or comment emitted, or -1
+     * before the first. The source between it and the next token holds only
+     * whitespace, so its newlines are the line breaks and blank lines that
+     * the source had there. Counting from the last comment as well as from
+     * the last code token keeps the newlines on the two sides of a comment
+     * apart: counted together, they once made a phantom blank line after a
+     * comment on a line of its own.
+     */
+    private int lastSourceEnd = -1;
+    /**
+     * True when the last thing emitted was a line comment. Its token ends
+     * with its newline (the lexer's LINE_COMMENT includes it), which the
+     * gap that follows does not hold, so that newline is counted apart.
+     */
+    private boolean lastWasLineComment;
+    /**
+     * True when the last one-line block comment emitted started its output
+     * line. Code that the source put on a later line than such a comment
+     * starts a new line too (see needsNewlineBefore), instead of joining the
+     * comment's line. needsNewlineBefore reads it only when a block comment
+     * is the last thing written and the output is not at the start of a
+     * line, which happens only after a one-line block comment, the kind that
+     * sets it: a multi-line block comment ends with a new line.
+     */
+    private boolean blockCommentOnOwnLine;
     /** True immediately after a '{' is emitted: an empty block stays inline. */
     private boolean justOpenedBrace;
     /**
@@ -196,56 +262,142 @@ public class RustFormatter extends Node.Visitor {
 
         if (t == LINE_COMMENT) {
             emitLineComment(text);
-            return;
-        }
-        if (t == MULTILINE_COMMENT) {
+        } else if (t == MULTILINE_COMMENT) {
             emitBlockComment(text);
-            return;
+        } else {
+            emitToken(tok, t, text);
         }
 
-        emitToken(tok, t, text);
+        // The next gap starts where this token or comment ends.
+        lastSourceEnd = tok.getEndOffset();
+        lastWasLineComment = (t == LINE_COMMENT);
     }
 
     /**
-     * Inspect the source text between the end of {@link #prevTok} and the
-     * beginning of {@code tok}. If it contains newlines, update the
-     * {@code sawSourceNewline} flag and the {@code pendingBlankLines}
-     * counter accordingly. This is how we recover layout intent from the
-     * input despite WHITESPACE being a SKIP token that the lexer
-     * discards.
+     * Inspect the source text between the end of the last token or comment
+     * emitted ({@link #lastSourceEnd}) and the beginning of {@code tok}. If
+     * it contains newlines, update the {@code sawSourceNewline} flag and the
+     * {@code pendingBlankLines} counter accordingly. This is how we recover
+     * layout intent from the input despite WHITESPACE being a SKIP token
+     * that the lexer discards.
+     *
+     * <p>The gap is measured from the last comment too, not only from the
+     * last code token: otherwise the newlines before and after a comment on
+     * a line of its own would add up to a blank line that the source does
+     * not have. A line comment's token holds its own newline, which is
+     * counted here as part of the gap that follows it, so that a blank line
+     * after a line comment is kept.
      */
     private void updateSourceNewlineFromGap(RustToken tok) {
-        if (prevTok == null && prev == null) return;
-        // We may have just emitted a comment, in which case prevTok is the
-        // last code token but the gap to the current token is *not* what
-        // we want (the comment's own offset is more recent). For
-        // simplicity, when prev is a comment we read the gap from the
-        // most-recent comment's end. We don't track that explicitly, so
-        // we just fall back to a "saw a newline" assumption for comments
-        // - they end the line they're on.
-        if (prev == LINE_COMMENT) {
-            sawSourceNewline = true;
-            return;
-        }
-        if (prevTok == null) return;
-        try {
-            int gapStart = prevTok.getEndOffset();
-            int gapEnd = tok.getBeginOffset();
-            if (gapEnd <= gapStart) return;
-            CharSequence src = tok.getTokenSource();
-            if (src == null) return;
-            int newlines = 0;
-            for (int i = gapStart; i < gapEnd; i++) {
+        // Line breaks before the first token or comment are not kept.
+        if (lastSourceEnd < 0) return;
+        int newlines = lastWasLineComment ? 1 : 0;
+        CharSequence src = tok.getTokenSource();
+        if (src != null) {
+            // The bound on src.length() guards against a token whose offsets
+            // are not in this source, so that such a token loses only its
+            // line-break information instead of failing the whole format.
+            int gapEnd = Math.min(tok.getBeginOffset(), src.length());
+            for (int i = lastSourceEnd; i < gapEnd; i++) {
                 if (src.charAt(i) == '\n') newlines++;
             }
-            if (newlines >= 1) sawSourceNewline = true;
-            if (newlines >= 2) {
-                pendingBlankLines = Math.max(pendingBlankLines, 1);
-            }
-        } catch (Exception ignore) {
-            // If offsets are wrong or source isn't available, fall back
-            // silently - we just won't get blank-line preservation here.
         }
+        if (newlines >= 1) sawSourceNewline = true;
+        if (newlines >= 2) {
+            pendingBlankLines = Math.max(pendingBlankLines, 1);
+        }
+    }
+
+    /**
+     * Formats a match expression. Its children are visited in order, as for
+     * any other node, with the comments before them; what this method adds
+     * is the comma after each arm, which follows rustfmt rather than the
+     * source:
+     * <ul>
+     *   <li>an arm whose body is a block, {@code { ... }} or
+     *       {@code 'label: { ... }}, has no comma: one in the source is
+     *       dropped (any comment before it is kept);</li>
+     *   <li>every other arm has a comma, the last arm included: when the
+     *       source has none, one is added right after the body, before any
+     *       comment that follows. (Rust lets the last arm leave its comma
+     *       out, and any arm whose body ends with a block, such as
+     *       {@code loop { ... }}, {@code unsafe { ... }} or a nested
+     *       {@code match}.)</li>
+     * </ul>
+     * <p>An arm's comma, from the source or added, starts a new line (see
+     * {@link #emitToken} and {@link #emitArmComma}), so each arm is on a
+     * line of its own.
+     *
+     * <p>The structure is read from the parse tree: the MatchExpression's
+     * children are the {@code match} keyword, the scrutinee, {@code {}, any
+     * inner attributes, then for each arm its pattern (a MatchArm node when
+     * the arm has attributes or a guard), {@code =>}, the body and the
+     * optional {@code ,}; then {@code }}. The child after a {@code =>} token
+     * is therefore an arm's body.
+     */
+    void visit(MatchExpression match) {
+        List<Node> children = match.children(visitUnparsedTokens);
+        boolean nextIsBody = false;
+        // The source comma after a block body, to be skipped when reached.
+        Node commaToDrop = null;
+        for (int i = 0; i < children.size(); i++) {
+            Node child = children.get(i);
+            if (child == commaToDrop) {
+                commaToDrop = null;
+                continue;
+            }
+            visit(child);
+            // A comment does not change where we are in the arm.
+            if (child.isUnparsed()) continue;
+            if (nextIsBody) {
+                nextIsBody = false;
+                Node comma = armCommaAfter(children, i + 1);
+                if (isBlockBody(child)) {
+                    commaToDrop = comma;
+                } else if (comma == null) {
+                    emitArmComma();
+                }
+            } else if (isTokenOfType(child, RIGHT_ARROW2)) {
+                nextIsBody = true;
+            }
+        }
+    }
+
+    /**
+     * @return the comma that follows an arm's body in a MatchExpression's
+     *         children, starting the search at {@code from} and skipping
+     *         comments; null when the next parsed child is not a comma (the
+     *         arm has none in the source)
+     */
+    private static Node armCommaAfter(List<Node> children, int from) {
+        for (int i = from; i < children.size(); i++) {
+            Node child = children.get(i);
+            if (child.isUnparsed()) continue;
+            return isTokenOfType(child, COMMA) ? child : null;
+        }
+        return null;
+    }
+
+    /**
+     * Test whether a match arm's body is a block that rustfmt writes without
+     * a comma after it: a plain block, or a labeled one ({@code 'a: {...}}).
+     * Every other body takes a comma, including {@code unsafe}, {@code async}
+     * and {@code const} blocks and the block-like {@code if}, {@code match}
+     * and loop expressions (rustfmt's {@code arm_comma} makes the same
+     * choice). A labeled block parses as a LabeledBlock that holds a
+     * LoopLabel and a BlockExpression; loops, labeled or not, also parse as
+     * LabeledBlock, but hold a loop expression instead.
+     */
+    private static boolean isBlockBody(Node body) {
+        if (body instanceof BlockExpression) return true;
+        return body instanceof LabeledBlock && body.size() == 2
+                && body.get(0) instanceof LoopLabel
+                && body.get(1) instanceof BlockExpression;
+    }
+
+    /** @return true if {@code node} is a token of the given type */
+    private static boolean isTokenOfType(Node node, TokenType type) {
+        return node instanceof RustToken && ((RustToken) node).getType() == type;
     }
 
     // ---------------------------------------------------------------------
@@ -264,10 +416,18 @@ public class RustFormatter extends Node.Visitor {
         // (such as a use tree's '{...}') never changed the indentation.
         if (isClose && !inlineBrace) {
             currentIndentation = Math.max(0, currentIndentation - indentAmount);
+            // A comment before this '}' ended its line, and newLine()
+            // indented the next line at once, at the block's inner level:
+            // put that line at the outer level that the '}' belongs to.
+            if (atLineStart) reindentCurrentLine();
         }
 
         // Empty-block fast path: '{' immediately followed by '}' stays on
-        // one line with no inner newline or indent change.
+        // one line with no inner newline or indent change. A block comment
+        // between them clears justOpenedBrace: that block is not empty, and
+        // its '}' must not join the comment's line. A line comment between
+        // them ends its line, so the '}' after it is at the start of a line
+        // already (re-indented above), and this path leaves it there.
         if (isClose && justOpenedBrace) {
             justOpenedBrace = false;
             wantNewlineNext = false;
@@ -287,6 +447,19 @@ public class RustFormatter extends Node.Visitor {
         boolean newlineBefore = needsNewlineBefore(t, tok);
         boolean spaceBefore = !newlineBefore && needsSpaceBefore(t, tok);
 
+        // A list's trailing comma goes when its closing delimiter follows on
+        // the same line: the source may have laid the list out one item per
+        // line, with a trailing comma, and this formatter joins it. rustfmt
+        // writes a trailing comma only after the last item of a list laid
+        // out vertically; if the joined line is too long, wrapLongLines()
+        // lays the list out vertically again and adds the comma back. The
+        // spacing decided above does not depend on the comma: none of these
+        // closing delimiters takes a space before it.
+        if (!newlineBefore && prev == COMMA && endsWithComma()
+                && isDroppableTrailingComma(prevTok, tok)) {
+            buffer.setLength(buffer.length() - 1);
+        }
+
         if (newlineBefore) {
             newLine();
         } else if (spaceBefore && !atLineStart) {
@@ -295,11 +468,7 @@ public class RustFormatter extends Node.Visitor {
 
         // Pending blank lines only take effect when at line start, so we
         // don't accidentally tear apart an expression.
-        if (atLineStart && pendingBlankLines > 0) {
-            for (int i = 0; i < pendingBlankLines; i++) buffer.append(eol);
-            indentLine();
-            pendingBlankLines = 0;
-        }
+        if (atLineStart) emitPendingBlankLines();
 
         buffer.append(text);
         atLineStart = false;
@@ -339,17 +508,107 @@ public class RustFormatter extends Node.Visitor {
             //   #[derive(Clone)]
             //   struct Foo { ... }
             wantNewlineNext = true;
-        } else if (t == COMMA && isItemListComma(tok)) {
+        } else if (t == COMMA && (isItemListComma(tok) || isMatchArmComma(tok))) {
             // Commas separating "definition-list" items (struct fields,
             // enum variants, tuple-struct fields) always introduce a new
             // line so each item gets its own. This produces the Rust
             // Style Guide's preferred layout for type definitions even
-            // when the source happened to fit on one line.
+            // when the source happened to fit on one line. The comma that
+            // ends a match arm does the same, so that each arm is on a
+            // line of its own, as the Style Guide and rustfmt have it.
             wantNewlineNext = true;
         }
 
         prev = t;
         prevTok = tok;
+    }
+
+    /**
+     * Emit the comma that ends a match arm whose body is not a block and
+     * that has no comma in the source: the last arm, or an arm whose body
+     * ends with a block, such as a loop. It goes right after the body, and
+     * like an arm comma from the source (see
+     * {@link #emitToken}) it starts a new line. There is no token for it,
+     * so {@link #prevTok} stays the body's last token, which is where the
+     * next gap in the source starts too.
+     */
+    private void emitArmComma() {
+        buffer.append(',');
+        atLineStart = false;
+        justOpenedBrace = false;
+        sawSourceNewline = false;
+        wantNewlineNext = true;
+        prev = COMMA;
+    }
+
+    /**
+     * Test whether a comma that is about to be followed by {@code closer},
+     * on the same line, is a trailing comma that rustfmt drops. It is when
+     * {@code closer} closes a list and the comma belongs to one of the lists
+     * below, which mean the same with and without a trailing comma:
+     * <ul>
+     *   <li>call and method-call arguments, function parameters, the
+     *       parameters of a function-pointer type and of {@code Fn(..)}
+     *       sugar, tuple-struct and slice patterns, and array
+     *       expressions;</li>
+     *   <li>a use group ({@code use a::{b, c}}), generic parameters and
+     *       arguments, and closure parameters;</li>
+     *   <li>tuples, tuple types and tuple patterns with two or more
+     *       elements. A one-element tuple needs its comma: {@code (a,)} is
+     *       a tuple, {@code (a)} is just {@code a}.</li>
+     * </ul>
+     * Other commas are kept: in particular those inside a macro invocation's
+     * arguments, which the parser keeps as a token tree (their parent is a
+     * DelimTokenTree) and whose meaning only the macro knows.
+     */
+    private boolean isDroppableTrailingComma(RustToken comma, RustToken closer) {
+        if (comma == null || !closesList(closer)) return false;
+        Node list = comma.getParent();
+        if (list instanceof CallParams || list instanceof FunctionParameters
+                || list instanceof MaybeNamedFunctionParameters
+                || list instanceof TypePathFn || list instanceof TupleStructPattern
+                || list instanceof SlicePattern || list instanceof ArrayExpression
+                || list instanceof UseTree || list instanceof GenericArgs
+                || list instanceof GenericParams || list instanceof ClosureParameters) {
+            return true;
+        }
+        if (list instanceof ParentheticalExpression || list instanceof TupleType
+                || list instanceof TuplePattern) {
+            // The trailing comma is one of the list's commas: two or more
+            // commas mean two or more elements.
+            return countChildTokens(list, COMMA) >= 2;
+        }
+        return false;
+    }
+
+    /**
+     * Test whether {@code tok} closes a list whose trailing comma
+     * {@link #isDroppableTrailingComma} may drop: {@code )}, {@code ]}, the
+     * {@code }} of a use group, the {@code >} of generics, or the second
+     * {@code |} of closure parameters (inClosureBars is still true when it
+     * is emitted).
+     */
+    private boolean closesList(RustToken tok) {
+        TokenType t = tok.getType();
+        return t == RPAREN || t == RBRACKET
+                || (t == RBRACE && isInlineBrace(tok))
+                || (t == GT && isGenericDelimiter(tok))
+                || (t == BIT_OR && isClosureBar(tok) && inClosureBars);
+    }
+
+    /** @return the number of {@code node}'s children that are tokens of the given type */
+    private static int countChildTokens(Node node, TokenType type) {
+        int n = 0;
+        for (int i = 0; i < node.size(); i++) {
+            if (isTokenOfType(node.get(i), type)) n++;
+        }
+        return n;
+    }
+
+    /** @return true if the last character written is a comma */
+    private boolean endsWithComma() {
+        int n = buffer.length();
+        return n > 0 && buffer.charAt(n - 1) == ',';
     }
 
     /**
@@ -365,13 +624,29 @@ public class RustFormatter extends Node.Visitor {
         // method is called.
         if (cur == RBRACE) return !isInlineBrace(tok);
 
+        // Code that the source put on a line after a block comment that has
+        // a line of its own starts a new line too, as rustfmt has it. It
+        // once joined the comment's line whenever nothing before the comment
+        // had asked for a new line: after a line comment, or at the start of
+        // a file, as in `/* License */ fn main() {}`. Only a line break of
+        // the source is kept this way: code that the source put on the
+        // comment's own line stays there, and so does code after a block
+        // comment that follows other code on its line, as in
+        // `f(a, /* c */ b)`.
+        if (prev == MULTILINE_COMMENT && blockCommentOnOwnLine && sawSourceNewline) {
+            return true;
+        }
+
         // Tokens that "stitch" onto a prior '}' (keep them on the same line):
-        // ';', ',', ')', ']', '.', '?', and 'else'.
+        // ';', ',', ')', ']', '.', '?', 'else', and '=>'. A '=>' after a '}'
+        // follows a match arm's struct pattern, as in `Foo { a, b } => a`
+        // (or a brace-delimited matcher of a macro_rules! rule), and
+        // rustfmt keeps it on the pattern's line.
         if (prev == RBRACE) {
             if (cur == SEMICOLON || cur == COMMA || cur == RPAREN
                     || cur == RBRACKET || cur == DOT || cur == HOOK
                     || cur == DOT_DOT || cur == DOT_DOT_EQUALS
-                    || cur == ELSE) {
+                    || cur == ELSE || cur == RIGHT_ARROW2) {
                 return false;
             }
             return true;
@@ -528,6 +803,16 @@ public class RustFormatter extends Node.Visitor {
     }
 
     /**
+     * Test whether a {@code ,} token ends a match arm. The commas between
+     * arms are children of the MatchExpression itself; the commas inside a
+     * pattern or a body belong to nodes below it (or, inside a macro
+     * invocation, to its DelimTokenTree).
+     */
+    private boolean isMatchArmComma(RustToken tok) {
+        return tok != null && tok.getParent() instanceof MatchExpression;
+    }
+
+    /**
      * Test whether a {@code ]} token closes an outer or inner attribute
      * (e.g., the {@code ]} in {@code #[derive(Clone)]}).
      */
@@ -545,17 +830,19 @@ public class RustFormatter extends Node.Visitor {
     /**
      * Emit a line comment ({@code //...}). A line comment that the source
      * placed on its own line keeps that placement; one that trailed code
-     * on the same line keeps that placement too.
+     * on the same line keeps that placement too, as rustfmt has it, even
+     * where the code would start a new line next (after a {@code ;}, a
+     * {@code }}, an attribute's {@code ]} or a comma that ends an item or a
+     * match arm). The exception, also rustfmt's, is a comment right after
+     * the {@code {} that opens a block: it moves to the block's first line.
      */
     private void emitLineComment(String text) {
-        // The lexer typically excludes the terminating newline, but be
-        // defensive.
+        // The lexer's LINE_COMMENT includes the terminating newline, which
+        // newLine() below writes instead.
         String stripped = text.replaceAll("\\s+$", "");
 
         // Decide own-line vs trailing position.
-        boolean ownLine = sawSourceNewline || wantNewlineNext
-                          || prev == RBRACE || prev == LINE_COMMENT
-                          || atLineStart;
+        boolean ownLine = atLineStart || sawSourceNewline || afterBlockOpening();
         if (!atLineStart && ownLine) {
             newLine();
         } else if (!atLineStart) {
@@ -563,11 +850,7 @@ public class RustFormatter extends Node.Visitor {
             if (!endsWithSpace()) buffer.append(' ');
         }
 
-        if (atLineStart && pendingBlankLines > 0) {
-            for (int i = 0; i < pendingBlankLines; i++) buffer.append(eol);
-            indentLine();
-            pendingBlankLines = 0;
-        }
+        if (atLineStart) emitPendingBlankLines();
 
         buffer.append(stripped);
         newLine();
@@ -582,18 +865,19 @@ public class RustFormatter extends Node.Visitor {
     /**
      * Emit a block (/* ... *\/) comment. Multi-line comments preserve their
      * internal layout but are re-indented so each line aligns with the
-     * surrounding code.
+     * surrounding code. A one-line block comment keeps its position, on a
+     * line of its own or after code, as {@link #emitLineComment} does. When
+     * it starts its line, code that the source put on a later line starts a
+     * new line too (see {@link #blockCommentOnOwnLine}).
      */
     private void emitBlockComment(String text) {
         boolean multiLine = text.contains("\n");
+        // A block with a comment in it is not empty.
+        justOpenedBrace = false;
         if (multiLine) {
             // Always put a multi-line block comment on its own line.
             if (!atLineStart) newLine();
-            if (pendingBlankLines > 0) {
-                for (int i = 0; i < pendingBlankLines; i++) buffer.append(eol);
-                indentLine();
-                pendingBlankLines = 0;
-            }
+            emitPendingBlankLines();
             String[] lines = text.split("\n", -1);
             for (int i = 0; i < lines.length; i++) {
                 String line = lines[i];
@@ -614,12 +898,17 @@ public class RustFormatter extends Node.Visitor {
             prev = MULTILINE_COMMENT;
         } else {
             // Inline /* ... */: surround with a space if not at line start.
-            boolean ownLine = sawSourceNewline || wantNewlineNext;
+            boolean ownLine = sawSourceNewline || afterBlockOpening();
             if (!atLineStart && ownLine) {
                 newLine();
             } else if (!atLineStart && !endsWithSpace()) {
                 buffer.append(' ');
             }
+            // On a line of its own, the comment gets the blank lines that
+            // the source had before it (they were once written after it).
+            if (atLineStart) emitPendingBlankLines();
+            // Read by needsNewlineBefore for the code that follows.
+            blockCommentOnOwnLine = atLineStart;
             buffer.append(text);
             atLineStart = false;
             sawSourceNewline = false;
@@ -651,6 +940,53 @@ public class RustFormatter extends Node.Visitor {
 
     private void indentLine() {
         for (int i = 0; i < currentIndentation; i++) buffer.append(' ');
+    }
+
+    /**
+     * Remove the indentation of the current line, when nothing but
+     * indentation has been written on it: the spaces after the last newline
+     * (or at the very start). A line that holds anything else is left alone.
+     */
+    private void trimCurrentLineIndent() {
+        int end = buffer.length();
+        while (end > 0 && buffer.charAt(end - 1) == ' ') end--;
+        if (end == 0 || buffer.charAt(end - 1) == '\n') {
+            buffer.setLength(end);
+        }
+    }
+
+    /**
+     * At the start of a line, indent it again at {@link #currentIndentation},
+     * which has changed since newLine() indented it.
+     */
+    private void reindentCurrentLine() {
+        trimCurrentLineIndent();
+        indentLine();
+    }
+
+    /**
+     * At the start of a line, write the blank lines that the source had
+     * before what comes next ({@link #pendingBlankLines}), if any. newLine()
+     * has already indented the current line: that indentation is taken off
+     * first, or the blank lines would hold its spaces, and the line after
+     * the blank lines is indented instead.
+     */
+    private void emitPendingBlankLines() {
+        if (pendingBlankLines <= 0) return;
+        trimCurrentLineIndent();
+        for (int i = 0; i < pendingBlankLines; i++) buffer.append(eol);
+        indentLine();
+        pendingBlankLines = 0;
+    }
+
+    /**
+     * @return true right after the {@code {} that opens a block, before
+     *         anything else in the block was written: emitToken() wants a
+     *         newline after such a brace, but not after the inline brace of
+     *         a use group
+     */
+    private boolean afterBlockOpening() {
+        return prev == LBRACE && wantNewlineNext;
     }
 
     private boolean endsWithSpace() {
@@ -1025,10 +1361,112 @@ public class RustFormatter extends Node.Visitor {
     }
 
     // ---------------------------------------------------------------------
-    // Public entry points (preserved interface)
+    // Public entry points
+
+    /**
+     * Formats a parsed Rust tree and returns the formatted source code.
+     *
+     * <p>The usual argument is the {@link Crate} that
+     * {@link CongoCCParser#parseRustFile(String, CharSequence)} returns,
+     * which formats the whole file:</p>
+     * <pre>{@code
+     *   Crate crate = CongoCCParser.parseRustFile("demo.rs", source);
+     *   String formatted = new RustFormatter().format(crate);
+     * }</pre>
+     * <p>Any other node of a Rust parse tree formats just its part of the
+     * source, starting at indentation 0, with the comments that come before
+     * its first token. Parse errors happen before this method is called:
+     * the parser throws {@link org.congocc.parser.ParseException}.</p>
+     *
+     * <p>The result has {@code \n} line ends and ends with exactly one
+     * newline; a tree with no tokens gives {@code "\n"}, as rustfmt gives
+     * for an empty file. Lines longer than the Style Guide's maximum of 100
+     * characters are broken at the outermost bracket group that holds
+     * commas, where there is one.</p>
+     *
+     * <p>Each call starts afresh, so an instance can format any number of
+     * trees, one after the other (not at the same time: an instance is not
+     * thread-safe).</p>
+     *
+     * @param node the root of the tree to format: a node, or a token, of a
+     *             tree that the Rust parser built; not null
+     * @return the formatted code
+     * @throws IllegalArgumentException if {@code node} is null, or is not
+     *         part of a tree that the Rust parser built (it would format to
+     *         nothing, since only the Rust parser's tokens are written)
+     */
+    public String format(Node node) {
+        if (node == null) {
+            throw new IllegalArgumentException(
+                    "RustFormatter.format(Node) was given null instead of a Rust parse tree. "
+                    + "Pass the root of the tree to format, such as the Crate that "
+                    + "CongoCCParser.parseRustFile(name, source) returns.");
+        }
+        Object tokenSource = node.getTokenSource();
+        if (!(tokenSource instanceof RustLexer)) {
+            throw new IllegalArgumentException(
+                    "RustFormatter.format(Node) was given a " + node.getClass().getName()
+                    + " whose token source is "
+                    + (tokenSource == null ? "missing" : "a " + tokenSource.getClass().getName())
+                    + ", not the Rust lexer: it formats only trees that the Rust parser built. "
+                    + "Parse the source with CongoCCParser.parseRustFile(name, source) and pass "
+                    + "the Crate it returns (or a node of that tree).");
+        }
+        reset();
+        visit(node);
+        // Post-process: wrap any line that exceeds the Style Guide's
+        // recommended maximum width.
+        return endWithOneNewline(wrapLongLines(buffer.toString()));
+    }
+
+    /**
+     * Set every field of the output state back to its initial value, so that
+     * {@link #format(Node)} can be called again on the same instance.
+     */
+    private void reset() {
+        buffer.setLength(0);
+        currentIndentation = 0;
+        prev = null;
+        prevTok = null;
+        atLineStart = true;
+        pendingBlankLines = 0;
+        wantNewlineNext = false;
+        sawSourceNewline = false;
+        lastSourceEnd = -1;
+        lastWasLineComment = false;
+        blockCommentOnOwnLine = false;
+        justOpenedBrace = false;
+        inClosureBars = false;
+    }
+
+    /**
+     * @return {@code text} with whatever whitespace it ends with replaced by
+     *         one newline: the formatted text may end with a newline and the
+     *         next line's indentation (written by newLine() after a trailing
+     *         comment), with no newline at all (after the last token), or be
+     *         empty. A well-formed text file ends with exactly one newline.
+     */
+    private String endWithOneNewline(String text) {
+        int end = text.length();
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(0, end) + eol;
+    }
 
     private static FileSystem fileSystem = FileSystems.getDefault();
 
+    /**
+     * Formats a Rust source file and prints the result on standard output.
+     * With no argument, it prints how to use it.
+     *
+     * <pre>
+     *   java -cp congocc.jar org.congocc.codegen.rust.RustFormatter file.rs
+     * </pre>
+     *
+     * @param args the path of the file to format
+     * @throws IOException if the file cannot be read
+     * @throws org.congocc.parser.ParseException if the file is not valid
+     *         Rust; its message gives the file, line and column of the error
+     */
     public static void main(String[] args) throws IOException {
         if (args.length == 0) {
             System.out.println("Usage: java org.congocc.codegen.rust.RustFormatter <filename>");
@@ -1037,20 +1475,16 @@ public class RustFormatter extends Node.Visitor {
         formatFile(args[0]);
     }
 
+    /**
+     * Formats a Rust source file with {@link #format(Node)} and prints the
+     * result on standard output.
+     *
+     * @param filename the path of the file to format
+     * @throws IOException if the file cannot be read
+     */
     static void formatFile(String filename) throws IOException {
         Path path = fileSystem.getPath(filename);
         Crate root = CongoCCParser.parseRustFile(path);
-        RustFormatter formatter = new RustFormatter();
-        formatter.visit(root);
-
-        // Post-process: wrap any line that exceeds the Style Guide's
-        // recommended maximum width.
-        String wrapped = formatter.wrapLongLines(formatter.buffer.toString());
-
-        // Ensure a trailing newline so the output is a well-formed text file.
-        if (wrapped.isEmpty() || wrapped.charAt(wrapped.length() - 1) != '\n') {
-            wrapped = wrapped + formatter.eol;
-        }
-        System.out.print(wrapped);
+        System.out.print(new RustFormatter().format(root));
     }
 }

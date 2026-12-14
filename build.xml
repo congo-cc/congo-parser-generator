@@ -254,32 +254,42 @@
   </target>
 
   <!--
-    Runs only with -Drust.enabled=true (see rust.enabled in common.xml). It
-    does not depend on rust-guard: RustFormatterTest is a Java program that
-    needs neither rustc nor cargo, so it can run without them.
+    Tests of RustFormatter (tests/rust-formatter/README.md): golden files
+    whose expected output is rustfmt's, unparseable input, and the
+    formatter's API and command line.  Runs only with -Drust.enabled=true
+    (see rust.enabled in common.xml); test-rust runs it too.  It does not
+    depend on rust-guard: RustFormatterTest is a Java program that needs
+    neither rustc nor cargo, so it can run without them.  The test classes
+    go to a directory of their own: in build/, the package of
+    RustFormatterTest would put it in congocc.jar.  To run only the tests
+    whose names contain a text, pass it with -only, for example
+    ant test-rust-formatter -Drust.enabled=true -Drust-formatter.args="-only cases/comments"
   -->
+  <property name="rust-formatter.args" value="" />
   <target name="test-rust-formatter" depends="jar" if="${rust.enabled}">
-    <echo>Running RustFormatter golden-file tests</echo>
-    <javac
-      srcdir="tests/rust-formatter"
-      destdir="build"
-      classpath="congocc.jar"
-      includeantruntime="false"
-    />
-    <java classname="RustFormatterTest" fork="true" failonerror="true">
+    <echo>Testing RustFormatter (tests/rust-formatter)</echo>
+    <mkdir dir="build/rust-formatter-tests/classes" />
+    <javac srcdir="tests/rust-formatter" includes="org/**/*.java" destdir="build/rust-formatter-tests/classes"
+           classpath="congocc.jar" includeantruntime="false" release="17" encoding="UTF-8" debug="true" />
+    <java classname="org.congocc.codegen.rust.RustFormatterTest" fork="true" failonerror="true" dir="${basedir}">
       <classpath>
-        <pathelement path="build" />
+        <pathelement location="build/rust-formatter-tests/classes" />
         <pathelement location="congocc.jar" />
       </classpath>
+      <arg value="--repo" />
+      <arg value="${basedir}" />
+      <arg value="--work" />
+      <arg value="${basedir}/build/rust-formatter-tests/actual" />
+      <arg line="${rust-formatter.args}" />
     </java>
   </target>
 
   <!--
     The Rust tests of the examples (examples/rust included) and of the Rust
-    target itself (test-rust-codegen). Runs only with -Drust.enabled=true
-    (see rust.enabled in common.xml); ant test does not run it. rust-guard
-    comes first so that, without rustc or cargo that can be run, the build
-    fails before building congocc.jar.
+    target itself (test-rust-codegen and test-rust-formatter). Runs only
+    with -Drust.enabled=true (see rust.enabled in common.xml); ant test does
+    not run it. rust-guard comes first so that, without rustc or cargo that
+    can be run, the build fails before building congocc.jar.
   -->
   <target name="test-rust" depends="rust-guard,jar" if="${rust.enabled}">
     <echo>Testing Rust parser generation</echo>
@@ -292,6 +302,8 @@
     <ant dir="examples/rust" target="test-rust" />
     <!-- The tests of the Rust target itself (tests/rust-codegen) -->
     <antcall target="test-rust-codegen" />
+    <!-- The tests of RustFormatter (tests/rust-formatter) -->
+    <antcall target="test-rust-formatter" />
     <!-- Java Rust tests disabled until handwritten Rust code is supplied -->
     <!-- <ant dir="examples/java" target="test-rust" /> -->
     <!-- Python Rust tests disabled until handwritten Rust code is supplied -->

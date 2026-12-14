@@ -1,0 +1,2 @@
+unterminated_string.rs:2:13
+Found string "\"" of type INVALID

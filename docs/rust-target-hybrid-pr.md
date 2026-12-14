@@ -213,7 +213,7 @@ offset.
 The new targets in `build.xml`:
 * `test-rust-codegen` runs the Rust-target tests in `tests/rust-codegen`.
 * The root `test-rust` target now also calls `test-rust-codegen`.  It still
-  runs only with `-Drust.on=true`, so `ant test` is unchanged.
+  runs only with `-Drust.enabled=true`, so `ant test` is unchanged.
 * `snapshot-generated-output`, `compare-generated-output` and
   `test-generated-output-tool` run the golden-output tool.
 
@@ -330,7 +330,8 @@ For a grammar that has other targets too, a feature used only inside
   production of `src/grammars/CongoCC.ccc`) is parsed, but no code action
   registers it with the grammar, so every target ignores it.
 * **`ant test-rust-formatter`** fails: `tests/rust-formatter/RustFormatterTest.java:30`
-  calls `RustFormatter.format(Crate)`, which does not exist.
+  calls `RustFormatter.format(Crate)`, which does not exist.  (Fixed since:
+  see [the RustFormatter fix](rust-formatter-fix-pr.md).)
 * **Generation fails for some grammar/language pairs, with or without this
   change.**  Examples are Python and C# for `CSharpLexer.ccc` (an exception in
   `translateLexerImports`), grammar fragments, and the negative cardinality
@@ -385,8 +386,8 @@ the top-level `test` target, then those that `ant test` does not run.
 | `examples/python`: `test-all` | pass | pass |
 | `examples/arithmetic`: `test`, `test-rust` | pass | pass |
 | `examples/sqlexpr`: `test-rust` | pass | pass |
-| `ant -Drust.on=true test-rust` (after the change, it also runs Rust.ccc's comparison and `test-rust-codegen`) | pass | pass |
-| `ant -Drust.on=true test-rust-formatter` | fails (see [Pre-existing issues](#pre-existing-issues-found-not-changed)) | fails, for the same reason |
+| `ant -Drust.enabled=true test-rust` (after the change, it also runs Rust.ccc's comparison and `test-rust-codegen`) | pass | pass |
+| `ant -Drust.enabled=true test-rust-formatter` | fails (see [Pre-existing issues](#pre-existing-issues-found-not-changed)) | fails, for the same reason |
 | `examples/rust`: `test` | pass | pass |
 | `ant test-cardinality-oracles-java` | pass | pass |
 | `ant full-test` (rebuild with the new jar, test again) | pass | pass |
@@ -446,17 +447,17 @@ OpenJDK 25.0.2; rustc 1.99.1, with the harness's release profile
 The Rust tests need `cargo` on the `PATH`; the C# suites need `dotnet`.
 
 ```sh
-ant jar                       # build the generator
+ant jar                            # build the generator
 
-ant test-rust-codegen         # the Rust target's own tests (tests/rust-codegen)
-ant -Drust.on=true test-rust  # the same, plus the Rust tests of the examples,
-                              # Rust.ccc's included (see below)
+ant test-rust-codegen              # the Rust target's own tests (tests/rust-codegen)
+ant -Drust.enabled=true test-rust  # the same, plus the Rust tests of the examples,
+                                   # Rust.ccc's included (see below)
 
-cd examples/rust              # Rust.ccc (this regenerates examples/rust/org/)
-ant test-rust                 # generate and build the Rust parser, then compare
-                              # its trees with the Java parser's
-ant test-all                  # the Java parser's tests and test-rust
-ant bench                     # benchmark both parsers (10 rounds)
+cd examples/rust                   # Rust.ccc (this regenerates examples/rust/org/)
+ant -Drust.enabled=true test-rust  # generate and build the Rust parser, then compare
+                                   # its trees with the Java parser's
+ant -Drust.enabled=true test-all   # the Java parser's tests and test-rust
+ant -Drust.enabled=true bench      # benchmark both parsers (10 rounds)
 cd ../..
 
 # Golden output of the Java, Python and C# targets: one snapshot with the
