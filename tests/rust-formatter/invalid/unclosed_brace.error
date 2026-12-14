@@ -1,0 +1,3 @@
+unclosed_brace.rs:3:1
+Unexpected end of input.
+Was expecting: RBRACE
