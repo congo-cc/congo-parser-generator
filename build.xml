@@ -114,6 +114,22 @@
     <ant target="clean" dir="examples/rust" inheritall="false" />
   </target>
 
+  <!--
+    Cleans all generated code in example directories.  This is a 
+    standalone convenience target.
+  -->
+  <target name="clean-all-examples">
+    <ant target="clean" dir="examples/rust" inheritall="false" />
+    <ant target="clean" dir="examples/arithmetic" inheritall="false" />
+    <ant target="clean" dir="examples/json" inheritall="false" />
+    <ant target="clean" dir="examples/lua" inheritall="false" />
+    <ant target="clean" dir="examples/cics" inheritall="false" />
+    <ant target="clean" dir="examples/csharp" inheritall="false" />
+    <ant target="clean" dir="examples/sqlexpr" inheritall="false" />
+    <ant target="clean" dir="examples/python" inheritall="false" />
+    <ant target="clean" dir="examples/java" inheritall="false" />
+  </target>
+
   <target name="parser-gen" unless="parser.uptodate">
     <congocc-use-bootstrap target="src/grammars/CongoCC.ccc" />
   </target>
